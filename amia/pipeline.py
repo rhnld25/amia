@@ -547,8 +547,10 @@ class Pipeline:
             decisions = []
             self.notes.append("decisions already made for this date; not re-run")
         else:
+            self.model_down = False
             decisions = self.decide(as_of, wl, ctx, market, macro, set(jumps))
-            self.db.set_kv(f"decided:{as_of}", True)
+            if not self.model_down:
+                self.db.set_kv(f"decided:{as_of}", True)
         self._fill_llm_features(as_of)
 
         panel = evaluation.ReturnPanel(self.db, _minus(as_of, 420))
@@ -890,6 +892,13 @@ class Pipeline:
         to_review = to_review[: DECISION["max_reviews_per_day"]]
         dossiers = {s: self._dossier(s, ctx[s], as_of, market) for s in to_review}
         answers, budget_hit = self._parallel(to_review, lambda s: self._ask_view(dossiers[s]), "view")
+        if to_review and not answers and not budget_hit:
+            # Every view failed (e.g. the OpenRouter account is out of credits). Leave the day undecided so a later
+            # run retries it, and say so: without views nothing trades.
+            self.model_down = True
+            err = getattr(self, "last_call_error", None)
+            self.alerts.alert("Model calls failing", f"{as_of}: all {len(to_review)} view calls failed; no decisions. Last error: {err}")
+            return []
         views = self._record_views(as_of, {s: (dossiers[s], a) for s, a in answers.items()}, market)
         held_unreviewed = sorted(s for s in held_any if s not in ctx)
         if held_unreviewed:
@@ -1043,6 +1052,7 @@ class Pipeline:
                     budget_hit = a
                 elif isinstance(a, Exception):
                     log.warning("%s call for %s failed: %s", label, k, a)
+                    self.last_call_error = f"{type(a).__name__}: {str(a)[:300]}"
                     self.notes.append(f"{label} call failed for {k}: {type(a).__name__}")
                 else:
                     out[k] = a
