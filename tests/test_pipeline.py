@@ -131,3 +131,23 @@ def test_point_in_time_inputs_do_not_see_future_filings(tmp_path):
         for sym, inp in snap["inputs"].items():
             for concept, periods in inp["facts"].items():
                 assert all(end <= r["date"] for end in periods), (sym, concept)
+
+
+def test_failed_model_calls_leave_the_day_undecided(tmp_path):
+    pipe = _pipeline(tmp_path)
+    _run(pipe, date(2024, 3, 1), date(2024, 3, 5))
+    day = trading_days(date(2024, 3, 6), date(2024, 3, 6))[0].isoformat()
+    real_view = pipe.llm.view
+
+    def out_of_credits(*a, **k):
+        raise RuntimeError("OpenRouter 402: Insufficient credits")
+
+    pipe.llm.view = out_of_credits
+    pipe.daily(day, facts_limit=1000, live_clock=False)
+    assert not pipe.db.get_kv(f"decided:{day}")
+    assert "Model calls failing" in pipe.alerts.sent
+    assert pipe.db.scalar("SELECT COUNT(*) FROM decisions WHERE date = :d", {"d": day}) == 0
+
+    pipe.llm.view = real_view  # credits topped up: the next run decides the same day
+    pipe.daily(day, facts_limit=1000, live_clock=False)
+    assert pipe.db.get_kv(f"decided:{day}")

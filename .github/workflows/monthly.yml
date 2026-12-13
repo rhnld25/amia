@@ -1,10 +1,8 @@
 name: monthly
 
-# 1st of each month: post-mortems, lessons and the evaluation report. It also commits a heartbeat file, because GitHub
-# disables scheduled workflows in public repos after 60 days without repository activity.
+# Manual only; the Mac runs the monthly report on the 2nd (scripts/install-local.sh). The heartbeat commit kept
+# GitHub schedules alive and is harmless when run by hand.
 on:
-  schedule:
-    - cron: "0 23 1 * *"
   workflow_dispatch:
 
 permissions:

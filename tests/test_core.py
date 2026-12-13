@@ -336,3 +336,17 @@ def test_second_share_class_fails_the_position_limit():
     ok, d = risk.check_buy("GOOG", "Communication Services", 0.03, 1.0, state, {}, same_company=["GOOGL"])
     assert not ok and "another share class" in d["failures"][0]
     assert risk.check_buy("META", "Communication Services", 0.03, 1.0, state, {})[0]
+
+
+def test_latest_session_ny_handles_late_starts():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from amia.__main__ import latest_session_ny
+
+    ny = ZoneInfo("America/New_York")
+    assert latest_session_ny(datetime(2026, 12, 11, 18, 30, tzinfo=ny)) == "2026-12-11"  # Friday evening
+    assert latest_session_ny(datetime(2026, 12, 11, 16, 5, tzinfo=ny)) == "2026-12-10"  # before the data settles
+    assert latest_session_ny(datetime(2026, 12, 12, 6, 53, tzinfo=ny)) == "2026-12-11"  # Saturday morning, late start
+    assert latest_session_ny(datetime(2026, 12, 14, 9, 0, tzinfo=ny)) == "2026-12-11"  # Monday before the open
+    assert latest_session_ny(datetime(2026, 12, 9, 2, 0, tzinfo=ZoneInfo("UTC"))) == "2026-12-08"  # UTC input
