@@ -1,11 +1,8 @@
 name: intraday
 
-# Every 15 minutes from 12:00 to 21:45 UTC on weekdays: 7 am to 4:45 pm New York in winter, 8 am to 5:45 pm in
-# summer. Scores new news and republishes the watchlist; no decisions or trades (the evening daily run does those).
-# GitHub may start scheduled runs late or skip one when busy; the next run catches up on all news since the last.
+# Manual only; the Mac runs this every 15 minutes in market hours (scripts/install-local.sh). Scores new news and
+# republishes the watchlist; no decisions or trades.
 on:
-  schedule:
-    - cron: "*/15 12-21 * * 1-5"
   workflow_dispatch:
 
 permissions:

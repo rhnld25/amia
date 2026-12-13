@@ -1,14 +1,12 @@
 name: daily
 
-# Weekdays at 22:30 UTC (5:30 pm ET in winter, 6:30 pm in summer), after the close and outside
-# Alpaca's 15-minute window. GitHub may start scheduled runs late; the pipeline doesn't mind.
+# Manual only. The schedule now runs on the Mac (scripts/install-local.sh): from December 4, 2026 GitHub started
+# this job many hours late, before the next open, so every run found no new session and skipped the day.
 on:
-  schedule:
-    - cron: "30 22 * * 1-5"
   workflow_dispatch:
     inputs:
       date:
-        description: "As-of date (YYYY-MM-DD). Leave empty for today (New York)."
+        description: "As-of date (YYYY-MM-DD). Leave empty for the latest finished session (New York)."
         required: false
 
 permissions:

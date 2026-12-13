@@ -84,3 +84,23 @@ Go to **Settings → Pages → Build and deployment → Source** and choose **Gi
 | Empty watchlist | No scored news yet: check the backfill ran, and that the news feed isn't failing (an alert says so). |
 | "LLM budget cap reached" alert | The $10 cap stopped scoring or reviews for the month. Raise `AMIA_LLM_MONTHLY_CAP_USD` or wait for the 1st. |
 | No runs for 60+ days | GitHub pauses schedules on inactive public repos. The monthly job commits a heartbeat to prevent this. If they're paused anyway, re-enable them under Actions. |
+
+## Running the schedule on a Mac (since December 2026)
+
+GitHub began starting the scheduled daily job many hours late, after which every run found no new session and
+skipped the day. The schedule now runs on an always-on Mac; GitHub only rebuilds the dashboard.
+
+```bash
+scripts/install-local.sh     # clone to ~/amia-runner, own venv, copy .env, load the launch agents
+scripts/uninstall-local.sh   # remove the launch agents
+tail -f ~/Library/Logs/amia/daily.log
+```
+
+- `com.amia.daily` runs every 30 minutes and decides once per finished session (`amia daily` with no date picks
+  the latest session whose close has passed, so a late start still counts).
+- `com.amia.intraday` runs every 15 minutes and works on weekdays from 7:00 to 17:45 New York time.
+- `com.amia.monthly` runs on the 2nd of each month at 8:10 local time.
+- `com.amia.awake` keeps the Mac from idle-sleeping (`caffeinate -i`). Keep it on power; closing the lid on
+  battery still sleeps it, and jobs missed while asleep run on wake.
+- The runner takes merged code from `origin/main` by fast-forward before daily and monthly runs.
+- After each run it starts the `site` workflow, which rebuilds the dashboard on GitHub Pages.

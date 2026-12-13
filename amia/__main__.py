@@ -16,6 +16,20 @@ def _today_ny() -> str:
     return datetime.now(ZoneInfo("America/New_York")).date().isoformat()
 
 
+def latest_session_ny(now: datetime | None = None) -> str:
+    """The most recent weekday session whose close (plus Alpaca's 15-minute delay) has passed in New York.
+
+    A run that starts late, after midnight or the next morning, still decides on the session that just ended
+    instead of finding no bar for a day that hasn't traded yet. Holidays fall through to the SPY-bar check."""
+    now = (now or datetime.now(ZoneInfo("America/New_York"))).astimezone(ZoneInfo("America/New_York"))
+    day = now.date()
+    if now.weekday() >= 5 or (now.hour, now.minute) < (16, 20):
+        day -= timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day.isoformat()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="amia")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -54,7 +68,11 @@ def main() -> None:
     if args.cmd == "init-db":
         print("schema ready")
     elif args.cmd == "daily":
-        print(json.dumps(pipe.daily(args.date or _today_ny(), args.facts_limit), default=str, indent=2))
+        as_of = args.date or latest_session_ny()
+        if not args.date and pipe.db.get_kv(f"decided:{as_of}"):
+            print(json.dumps({"status": "already_decided", "as_of": as_of}))  # a backup start after a successful run
+            return
+        print(json.dumps(pipe.daily(as_of, args.facts_limit), default=str, indent=2))
     elif args.cmd == "intraday":
         print(json.dumps(pipe.intraday(args.date or _today_ny()), default=str, indent=2))
     elif args.cmd == "backfill":
