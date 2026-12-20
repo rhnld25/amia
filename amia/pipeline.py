@@ -46,6 +46,7 @@ from .llm import (
     DECISION_PROMPT_VERSION,
     LLM,
     PRINCIPLES_VERSION,
+    is_local,
     RUBRIC_VERSION,
     BudgetExceeded,
 )
@@ -53,6 +54,8 @@ from .portfolio import held_symbols, metrics, positions, run_day, sync_portfolio
 from .snapshots import save_snapshot
 
 log = logging.getLogger(__name__)
+
+LOCAL_SCORING_CHUNK = 100
 
 
 def _now() -> str:
@@ -287,7 +290,18 @@ class Pipeline:
         self.notes.append(f"news: {len(news)} fetched, {len(kept)} passed the noise filter, {len(items)} queued")
 
     def score_text(self, wait_minutes: float | None = None) -> None:
-        pending = self.db.query("SELECT * FROM text_items WHERE status IN ('pending', 'retry') ORDER BY published_at LIMIT 8000")
+        """Score everything queued. A local model takes seconds per item, so it works in chunks that are saved as
+        they finish, newest first; an interrupted run then loses minutes, not hours."""
+        if self.llm.fake or not is_local(self.s.scoring_model):
+            self._score_chunk(8000, "ASC", wait_minutes)
+            return
+        while self._score_chunk(LOCAL_SCORING_CHUNK, "DESC", wait_minutes):
+            pass
+
+    def _score_chunk(self, limit: int, order: str, wait_minutes: float | None) -> bool:
+        """Returns whether another chunk is worth trying: something was queued and the model answered."""
+        answered = False
+        pending = self.db.query(f"SELECT * FROM text_items WHERE status IN ('pending', 'retry') ORDER BY published_at {order} LIMIT {limit}")
         new_batch = None
         if pending:
             reqs = []
@@ -318,8 +332,17 @@ class Pipeline:
             if results is None:
                 self.notes.append(f"batch {b['batch_id']} still running; collected next run")
                 continue
-            self._store_scores(results)
+            if results and all(str(x.get("error", "")).startswith("request:") for x in results.values()):
+                # the model was unreachable or refused every call: not the items' fault, so queue them again
+                self.db.execute("UPDATE text_items SET status = 'pending' WHERE batch_id = :b AND status IN ('submitted', 'resubmitted')", {"b": b["batch_id"]})
+                self.notes.append(f"scoring: all {len(results)} calls failed; items stay queued")
+                log.warning("scoring: all %d calls failed, e.g. %s", len(results), next(iter(results.values()))["error"])
+            else:
+                self._store_scores(results)
+                answered = answered or b["batch_id"] == new_batch
             self.db.execute("UPDATE llm_batches SET status = 'ended' WHERE batch_id = :b", {"b": b["batch_id"]})
+
+        return bool(pending) and answered
 
     def _store_scores(self, results: dict[str, dict[str, Any]]) -> None:
         if not results:

@@ -256,6 +256,8 @@ class Settings:
     openrouter_api_key: str = field(default_factory=lambda: os.environ.get("OPENROUTER_API_KEY", ""))
     scoring_model: str = field(default_factory=lambda: os.environ.get("AMIA_SCORING_MODEL", "qwen/qwen3.7-flash"))
     decision_model: str = field(default_factory=lambda: os.environ.get("AMIA_DECISION_MODEL", "qwen/qwen3.7-plus"))
+    # a model id starting with "ollama/" (e.g. ollama/gpt-oss:20b) runs on this server instead of OpenRouter
+    ollama_url: str = field(default_factory=lambda: os.environ.get("AMIA_OLLAMA_URL", "http://127.0.0.1:11434"))
     llm_monthly_cap_usd: float = field(default_factory=lambda: float(os.environ.get("AMIA_LLM_MONTHLY_CAP_USD", "10")))
     batch_wait_minutes: int = field(default_factory=lambda: int(os.environ.get("AMIA_BATCH_WAIT_MINUTES", "20")))
     # scoring calls in flight at once; each waits ~1 s on the model, so throughput scales with this until rate limits

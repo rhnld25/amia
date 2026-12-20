@@ -1,4 +1,4 @@
-"""LLM access through OpenRouter, with spend tracking and a hard monthly cap.
+"""LLM access through OpenRouter or a local Ollama server, with spend tracking and a hard monthly cap.
 
 Three jobs:
 - Fast tier: score each news item and filing for novelty, sentiment and strategic relevance (many small
@@ -227,6 +227,19 @@ def principles_text() -> str:
 
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+OLLAMA = "ollama/"
+OLLAMA_CONTEXT = 20480  # tokens; Ollama silently drops what doesn't fit. One size for every call avoids model reloads
+
+
+def is_local(model: str) -> bool:
+    return model.startswith(OLLAMA)
+
+
+def _think(model: str, effort: str) -> bool | str:
+    """Ollama's thinking setting: gpt-oss takes a level and can't turn it off; other models take on or off."""
+    if "gpt-oss" in model:
+        return "low" if effort == "none" else effort
+    return effort != "none"
 
 
 def cost_usd(model: str, usage: dict[str, Any]) -> float:
@@ -253,7 +266,9 @@ class LLM:
     def __init__(self, settings: Settings, db: DB):
         self.settings = settings
         self.db = db
-        self.fake = settings.mock or not settings.openrouter_api_key
+        needs_key = not (is_local(settings.scoring_model) and is_local(settings.decision_model))
+        self.fake = settings.mock or (needs_key and not settings.openrouter_api_key)
+        self._local_lock = threading.Lock()  # one local call at a time: the machine gains nothing from more
         self._http: httpx.Client | None = None
         self._db_lock = threading.Lock()  # decision calls run in worker threads; serialize their DB access
 
@@ -268,6 +283,8 @@ class LLM:
 
     def _chat(self, body: dict[str, Any]) -> dict[str, Any]:
         """One chat completion with retries on rate limits and server errors. Raises on anything else."""
+        if is_local(body["model"]):
+            return self._chat_local(body)
         for attempt in range(4):
             try:
                 r = self.http.post(OPENROUTER_URL, json=body)
@@ -286,6 +303,30 @@ class LLM:
                 raise RuntimeError(f"OpenRouter error: {str(data['error'])[:300]}")
             return data
         raise RuntimeError("OpenRouter: retries exhausted")
+
+    def _chat_local(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The same request on Ollama's own API (its OpenAI-style one can't set the context size), answered in
+        OpenRouter's shape. Free, so the cost is recorded as 0."""
+        model = body["model"]
+        fmt = body["response_format"]
+        request = {
+            "model": model.removeprefix(OLLAMA),
+            "messages": body["messages"],
+            "stream": False,
+            "think": _think(model, body["reasoning"]["effort"]),
+            "format": fmt["json_schema"]["schema"] if fmt["type"] == "json_schema" else SCORE_SCHEMA,
+            "options": {"num_ctx": OLLAMA_CONTEXT, "num_predict": min(body["max_tokens"], 10000), "temperature": 0},
+        }
+        with self._local_lock:
+            r = httpx.post(f"{self.settings.ollama_url}/api/chat", json=request, timeout=httpx.Timeout(1800.0, connect=15.0))
+        if r.status_code != 200:
+            raise RuntimeError(f"Ollama {r.status_code}: {r.text[:300]}")
+        d = r.json()
+        return {
+            "model": model,
+            "choices": [{"finish_reason": d.get("done_reason"), "message": {"content": (d.get("message") or {}).get("content") or ""}}],
+            "usage": {"prompt_tokens": d.get("prompt_eval_count"), "completion_tokens": d.get("eval_count"), "cost": 0.0},
+        }
 
     # ---- spend -------------------------------------------------------------
     def month_spend(self) -> float:
@@ -331,7 +372,7 @@ class LLM:
         )
         return {
             "model": self.settings.scoring_model,
-            "max_tokens": 600,
+            "max_tokens": 4000 if is_local(self.settings.scoring_model) else 600,  # local models may think first
             "temperature": 0,
             "reasoning": {"effort": "none"},
             "response_format": {"type": "json_object"},
@@ -360,7 +401,7 @@ class LLM:
         """items: {custom_id, item_type, body}. Scores them now (in parallel) and parks the results under a
         batch id, which collect_batch returns. Keeps the pipeline's submit/collect flow unchanged."""
         est_tokens = sum(len(i["body"]) for i in items) / 3.5 + 900 * len(items)
-        price = MODEL_PRICES.get(self.settings.scoring_model, {"input": 0.1})["input"]
+        price = 0.0 if is_local(self.settings.scoring_model) else MODEL_PRICES.get(self.settings.scoring_model, {"input": 0.1})["input"]
         self.check_budget(est_tokens * price / 1e6)
         batch_id = ("fake-" if self.fake else "or-") + uuid.uuid4().hex[:12]
         if self.fake:

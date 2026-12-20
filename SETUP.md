@@ -104,3 +104,15 @@ tail -f ~/Library/Logs/amia/daily.log
   battery still sleeps it, and jobs missed while asleep run on wake.
 - The runner takes merged code from `origin/main` by fast-forward before daily and monthly runs.
 - After each run it starts the `site` workflow, which rebuilds the dashboard on GitHub Pages.
+
+### Local models (Ollama)
+
+The Mac's `.env` sets both models to `ollama/gpt-oss:20b`, so scoring, views and position calls run on this machine for
+free instead of on OpenRouter. Measured on an M5 with 24 GB: about 8.5 s per news item and 4-8 minutes per stock view,
+so an evening takes hours rather than minutes but ends before the next open. News that can't be scored because Ollama is
+down stays queued. To go back to OpenRouter, remove the two lines and run `scripts/install-local.sh`.
+
+```bash
+AMIA_SCORING_MODEL=ollama/gpt-oss:20b
+AMIA_DECISION_MODEL=ollama/gpt-oss:20b
+```

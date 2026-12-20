@@ -134,7 +134,7 @@ AMIA_MOCK=1 .venv/bin/python -m amia build-site
 **Settings:**
 - Without `DATABASE_URL`, the database is a local SQLite file, `amia_local.db`.
 - Without `OPENROUTER_API_KEY`, or with `AMIA_MOCK=1`, a deterministic stand-in replaces the model.
-- `AMIA_SCORING_MODEL` and `AMIA_DECISION_MODEL` take any OpenRouter model ID.
+- `AMIA_SCORING_MODEL` and `AMIA_DECISION_MODEL` take any OpenRouter model ID, or `ollama/<model>` (e.g. `ollama/gpt-oss:20b`) to run on a local Ollama server at `AMIA_OLLAMA_URL` (default `http://127.0.0.1:11434`) for free.
 
 ## Code map
 
