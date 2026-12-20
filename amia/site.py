@@ -264,8 +264,15 @@ def _study_page(row: dict[str, Any]) -> str:
 <h2>Which signals mattered</h2><div class="card"><table><tr><th>Signal</th><th>Role</th><th>Evidence</th></tr>{signals}</table></div>
 <h2>Takeaway</h2><p class="takeaway">{_e(cs['takeaway'])}</p>
 <details><summary>full decision record</summary><pre>{_e(json.dumps(dec, indent=1))}</pre></details>
-<p class="sub">Written by Qwen (via OpenRouter) from the decision's saved inputs and what followed; every number is checked against that data. Paper trading only, not investment advice.</p>
+<p class="sub">Written by a language model from the decision's saved inputs and what followed; every number is checked against that data. Paper trading only, not investment advice.</p>
 </main></body></html>"""
+
+
+def _view_model(db: DB) -> str:
+    """Who wrote the latest views, from the record itself, since the site is built away from the Mac's settings."""
+    rows = db.query("SELECT record FROM views ORDER BY as_of DESC LIMIT 1")
+    model = ((json.loads(rows[0]["record"]).get("models") or {}).get("decision") if rows else None) or "a language model"
+    return f"{model.removeprefix('ollama/')} (local)" if model.startswith("ollama/") else model
 
 
 def build_site(db: DB, out_dir: str) -> None:
@@ -488,7 +495,7 @@ def build_site(db: DB, out_dir: str) -> None:
 <title>AMIA Paper Portfolios</title><style>{CSS}</style></head><body><main>
 <h1>AMIA paper portfolios</h1>
 <p class="updated">Last updated {datetime.now(ZoneInfo("America/New_York")):%a %b %-d, %-I:%M %p} ET</p>
-<p class="sub">Framework {_e(FRAMEWORK_VERSION)} · data through {_e(last_date or '–')} · watchlist from news traction · views by Qwen (via OpenRouter), shared by every portfolio; each portfolio trades them within its own code-enforced risk limits · paper trading only, not investment advice.</p>
+<p class="sub">Framework {_e(FRAMEWORK_VERSION)} · data through {_e(last_date or '–')} · watchlist from news traction · views by {_e(_view_model(db))}, shared by every portfolio; each portfolio trades them within its own code-enforced risk limits · paper trading only, not investment advice.</p>
 <h2>Portfolios</h2><p class="sub">Each starts at $100,000 and acts on the same daily views of each stock. Entries follow the view by rule; the model decides, position by position, whether each portfolio keeps what it holds.</p>
 <div class="card"><table><tr><th>Portfolio</th><th class="r">NAV</th><th class="r">Return</th><th class="r">Alpha (ann.)</th><th class="r">Sharpe</th><th class="r">Max DD</th><th class="r">Beta</th><th>Book</th></tr>{comp_rows}</table></div>
 <h2>Growth of 100</h2>
