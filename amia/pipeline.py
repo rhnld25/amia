@@ -317,9 +317,8 @@ class Pipeline:
                     [{"batch_id": new_batch, "kind": "scoring", "created_at": _now(), "status": "in_progress", "n_requests": len(reqs)}],
                     ["batch_id"],
                 )
-                for it in pending:
-                    nxt = "submitted" if it["status"] == "pending" else "resubmitted"
-                    self.db.execute("UPDATE text_items SET status = :st, batch_id = :b WHERE item_id = :i", {"st": nxt, "b": new_batch, "i": it["item_id"]})
+                for was, nxt in (("pending", "submitted"), ("retry", "resubmitted")):
+                    self._set_status([it["item_id"] for it in pending if it["status"] == was], nxt, new_batch)
             except BudgetExceeded as e:
                 self.alerts.alert("LLM budget cap reached", f"{e}. Text scoring is paused until next month or a higher cap.")
         for b in self.db.query("SELECT batch_id FROM llm_batches WHERE status = 'in_progress'"):
@@ -344,13 +343,21 @@ class Pipeline:
 
         return bool(pending) and answered
 
+    def _set_status(self, item_ids: list[str], status: str, batch_id: str | None = None) -> None:
+        """One statement per 500 items: the database is a network round trip away."""
+        for n in range(0, len(item_ids), 500):
+            clause, params = _in("i", item_ids[n : n + 500])
+            extra = ", batch_id = :b" if batch_id else ""
+            self.db.execute(f"UPDATE text_items SET status = :st{extra} WHERE item_id IN {clause}", {**params, "st": status, **({"b": batch_id} if batch_id else {})})
+
     def _store_scores(self, results: dict[str, dict[str, Any]]) -> None:
         if not results:
             return
         ids = list(dict.fromkeys(cid.removesuffix("--r") for cid in results))
         clause, params = _in("i", ids)
         items = {r["item_id"]: r for r in self.db.query(f"SELECT item_id, item_type, symbols, published_at, status FROM text_items WHERE item_id IN {clause}", params)}
-        rows = []
+        rows: list[dict[str, Any]] = []
+        by_status: dict[str, list[str]] = {}
         for cid, res in results.items():
             item_id = cid.removesuffix("--r")
             it = items.get(item_id)
@@ -360,7 +367,7 @@ class Pipeline:
             if "error" in res:
                 if not is_recheck:
                     status = "retry" if it["status"] == "submitted" else "failed"
-                    self.db.execute("UPDATE text_items SET status = :s WHERE item_id = :i", {"s": status, "i": item_id})
+                    by_status.setdefault(status, []).append(item_id)
                 continue
             rows.append(
                 {
@@ -376,8 +383,10 @@ class Pipeline:
                 }
             )
             if not is_recheck:
-                self.db.execute("UPDATE text_items SET status = 'scored' WHERE item_id = :i", {"i": item_id})
+                by_status.setdefault("scored", []).append(item_id)
         self.db.upsert("text_scores", rows, ["item_id", "score_pass"])
+        for status, done in by_status.items():  # after the scores, so an interrupted save is never marked scored
+            self._set_status(done, status)
 
     # ------------------------------------------------------------ discovery
     def rank_watchlist(self, as_of: str, held: set[str], tmap: dict[str, dict[str, Any]], prices_through: str) -> list[dict[str, Any]]:
