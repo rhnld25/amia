@@ -78,3 +78,44 @@ def test_local_scoring_saves_in_chunks_and_requeues_when_the_server_is_down(tmp_
     pipe.score_text(0)
     assert pipe.db.scalar("SELECT COUNT(*) FROM text_items WHERE status = 'scored'") == 5
     assert pipe.db.scalar("SELECT COUNT(*) FROM llm_batches") == 4  # one refused, then 2 + 2 + 1
+
+
+def test_a_thinking_loop_is_retried_once_with_some_randomness(tmp_path, monkeypatch):
+    answers = iter([("", "length"), (json.dumps({"ok": 1}), "stop")])
+    sent = []
+
+    def post(url, json=None, timeout=None):
+        sent.append(json)
+        content, done = next(answers)
+        return httpx.Response(200, json={"message": {"content": content}, "done_reason": done, "eval_count": 10000})
+
+    llm, db, _ = _llm(tmp_path, monkeypatch, "")
+    monkeypatch.setattr("amia.llm.httpx.post", post)
+    assert llm.view({"ticker": "AAA"}) == {"ok": 1}
+    assert [r["options"]["temperature"] for r in sent] == [0.0, 0.6]
+    assert db.scalar("SELECT COUNT(*) FROM llm_spend") == 2
+
+
+def test_a_database_hiccup_in_a_model_call_is_retried(tmp_path, monkeypatch):
+    from sqlalchemy.exc import ProgrammingError
+
+    from amia import pipeline
+    from amia.data.mock import MockProviders
+
+    url = f"sqlite:///{tmp_path / 'r.db'}"
+    pipe = pipeline.Pipeline(Settings(database_url=url, mock=True), providers=MockProviders())
+    calls = []
+
+    def fn(k):
+        calls.append(k)
+        if len(calls) == 1:
+            raise ProgrammingError("x", {}, Exception("can't change 'autocommit' now"))
+        if k == "BAD":
+            raise RuntimeError("view hit max_tokens")
+        return k
+
+    monkeypatch.setattr(pipeline.time, "sleep", lambda s: None)
+    out, _ = pipe._parallel(["A"], fn, "view")
+    assert out == {"A": "A"} and calls == ["A", "A"]
+    out, _ = pipe._parallel(["BAD"], fn, "view")
+    assert out == {} and calls.count("BAD") == 1
