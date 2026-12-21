@@ -228,6 +228,7 @@ def principles_text() -> str:
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 OLLAMA = "ollama/"
+LOCAL_LOOP_TEMPERATURES = (0.0, 0.6)  # first try, then one retry if the answer ran out of room
 OLLAMA_CONTEXT = 20480  # tokens; Ollama silently drops what doesn't fit. One size for every call avoids model reloads
 
 
@@ -315,7 +316,7 @@ class LLM:
             "stream": False,
             "think": _think(model, body["reasoning"]["effort"]),
             "format": fmt["json_schema"]["schema"] if fmt["type"] == "json_schema" else SCORE_SCHEMA,
-            "options": {"num_ctx": OLLAMA_CONTEXT, "num_predict": min(body["max_tokens"], 10000), "temperature": 0},
+            "options": {"num_ctx": OLLAMA_CONTEXT, "num_predict": min(body["max_tokens"], 10000), "temperature": body.get("temperature", 0)},
         }
         with self._local_lock:
             r = httpx.post(f"{self.settings.ollama_url}/api/chat", json=request, timeout=httpx.Timeout(1800.0, connect=15.0))
@@ -426,20 +427,27 @@ class LLM:
 
     # ---- reasoning ---------------------------------------------------------
     def _json_call(self, purpose: str, system: str, user: str, schema: dict[str, Any], effort: str) -> dict[str, Any]:
-        self.check_budget(0.01)
-        data = self._chat(
-            {
-                "model": self.settings.decision_model,
-                "max_tokens": 16000,
-                "reasoning": {"effort": effort, "exclude": True},
-                "response_format": {"type": "json_schema", "json_schema": {"name": purpose, "strict": True, "schema": schema}},
-                "provider": {"require_parameters": True},
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            }
-        )
-        self._record(data.get("model", self.settings.decision_model), purpose, data.get("usage") or {})
-        choice = (data.get("choices") or [{}])[0]
-        if choice.get("finish_reason") == "length":
+        body: dict[str, Any] = {
+            "model": self.settings.decision_model,
+            "max_tokens": 16000,
+            "reasoning": {"effort": effort, "exclude": True},
+            "response_format": {"type": "json_schema", "json_schema": {"name": purpose, "strict": True, "schema": schema}},
+            "provider": {"require_parameters": True},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        }
+        # A local model at temperature 0 sometimes thinks in a loop until the cap; one retry with a little
+        # randomness breaks the loop (a normal answer is a few hundred tokens, so a bigger cap wouldn't help).
+        tries = LOCAL_LOOP_TEMPERATURES if is_local(self.settings.decision_model) else (None,)
+        for temperature in tries:
+            if temperature is not None:
+                body["temperature"] = temperature
+            self.check_budget(0.01)
+            data = self._chat(body)
+            self._record(data.get("model", self.settings.decision_model), purpose, data.get("usage") or {})
+            choice = (data.get("choices") or [{}])[0]
+            if choice.get("finish_reason") != "length":
+                break
+        else:
             raise RuntimeError(f"{purpose} hit max_tokens")
         content = (choice.get("message") or {}).get("content") or ""
         if not content.strip():

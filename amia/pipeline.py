@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -1073,10 +1074,15 @@ class Pipeline:
         out, budget_hit = {}, None
 
         def run(k):
-            try:
-                return fn(k)
-            except Exception as e:  # returned, not raised
-                return e
+            for attempt in range(2):  # one retry: a database or connection hiccup shouldn't cost the call
+                try:
+                    return fn(k)
+                except BudgetExceeded as e:
+                    return e
+                except Exception as e:  # returned, not raised
+                    if attempt == 1 or not _transient(e):
+                        return e
+                    time.sleep(5)
 
         with ThreadPoolExecutor(max_workers=DECISION["parallel_reviews"]) as pool:
             for k, a in zip(keys, pool.map(run, keys)):
@@ -1312,3 +1318,12 @@ class Pipeline:
         report = "\n".join(lines)
         self.db.set_kv(f"report:{as_of[:7]}", report)
         return report
+
+
+def _transient(e: Exception) -> bool:
+    """Errors worth one retry: database and network hiccups, not bad answers or a model that ran out of room."""
+    import httpx
+    from sqlalchemy.exc import DBAPIError
+
+    return isinstance(e, (DBAPIError, httpx.TransportError))
+
